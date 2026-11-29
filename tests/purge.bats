@@ -875,6 +875,238 @@ EOF
 	[[ "$output" != *"direct-child-allowed"* ]] || return 1
 }
 
+@test "checkout bucket discovery skips projects, artifact directories, links, hidden names, and cloud roots" {
+	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/clean/project.sh"
+dev="$HOME/Developer"
+rm -rf "$dev" "$HOME/outside" "$HOME/Library/CloudStorage"
+	mkdir -p "$dev/t3-runs/date/run" "$dev/my-app" "$dev/node_modules/pkg" \
+	"$dev/loose/target/nested" "$dev/.hidden/app" "$dev/real-bucket/app" \
+	"$dev/ios-group/App/App.xcodeproj" \
+	"$HOME/outside/app" "$HOME/Library/CloudStorage/Dropbox/app"
+	touch "$dev/t3-runs/date/run/Cargo.toml" "$dev/my-app/Cargo.toml" \
+	"$dev/node_modules/pkg/package.json" "$dev/loose/target/nested/Cargo.toml" \
+	"$dev/.hidden/app/Cargo.toml" "$dev/real-bucket/app/package.json" \
+	"$dev/ios-group/App/App.xcodeproj/project.pbxproj" \
+	"$HOME/outside/app/Cargo.toml" "$HOME/Library/CloudStorage/Dropbox/app/Cargo.toml"
+ln -s "$HOME/outside" "$dev/escaped"
+ln -s real-bucket "$dev/alias-bucket"
+mole_purge_list_checkout_buckets "$dev" "$HOME/Library/CloudStorage"
+EOF
+
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *"$HOME/Developer/t3-runs"* ]] || return 1
+	[[ "$output" == *"$HOME/Developer/real-bucket"* ]] || return 1
+	[[ "$output" == *"$HOME/Developer/ios-group"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/my-app"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/node_modules"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/loose"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/.hidden"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/escaped"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/alias-bucket"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/t3-runs/date"* ]] || return 1
+	[[ "$output" != *"CloudStorage"* ]] || return 1
+}
+
+@test "checkout buckets under a scan root are scanned one level deeper without rewriting purge_paths" {
+	local config_file="$HOME/.config/mole/purge_paths"
+	mkdir -p "$HOME/.config/mole" "$HOME/Developer/t3-runs/date/run"
+	touch "$HOME/Developer/t3-runs/date/run/Cargo.toml"
+	printf '%s\n' "$HOME/Developer" > "$config_file"
+	local expected
+	expected=$(cat "$config_file")
+
+	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/clean/project.sh"
+if printf '%s\n' "${PURGE_SEARCH_PATHS[@]}" | grep -qx "$HOME/Developer"; then
+	echo "has-developer"
+fi
+if printf '%s\n' "${PURGE_SEARCH_PATHS[@]}" | grep -qx "$HOME/Developer/t3-runs"; then
+	echo "has-bucket"
+fi
+if printf '%s\n' "${PURGE_SEARCH_PATHS[@]}" | grep -qx "$HOME/Developer/t3-runs/date"; then
+	echo "recursed"
+fi
+EOF
+
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *"has-developer"* ]] || return 1
+	[[ "$output" == *"has-bucket"* ]] || return 1
+	[[ "$output" != *"recursed"* ]] || return 1
+	[[ "$(cat "$config_file")" == "$expected" ]] || return 1
+}
+
+@test "checkout bucket discovery stops at the fixed ceiling" {
+	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/clean/project.sh"
+dev="$HOME/Developer"
+rm -rf "$dev"
+limit="$MOLE_PURGE_CHECKOUT_BUCKET_LIMIT"
+[[ "$limit" =~ ^[0-9]+$ && "$limit" -ge 1 ]] || exit 1
+i=0
+while [[ $i -le $limit ]]; do
+	name=$(printf 'bucket-%02d' "$i")
+	mkdir -p "$dev/$name/app"
+	touch "$dev/$name/app/Cargo.toml"
+	i=$((i + 1))
+done
+count=$(mole_purge_list_checkout_buckets "$dev" | wc -l | tr -d ' ')
+[[ "$count" == "$limit" ]] || { echo "count=$count limit=$limit"; exit 1; }
+mole_purge_list_checkout_buckets "$dev" | grep -qx "$dev/bucket-00" || exit 1
+last=$(printf 'bucket-%02d' "$limit")
+if mole_purge_list_checkout_buckets "$dev" | grep -qx "$dev/$last"; then
+	echo "past-ceiling"
+	exit 1
+fi
+echo "capped"
+EOF
+
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *"capped"* ]] || return 1
+}
+
+@test "checkout bucket discovery does not enter an online-only child" {
+	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/clean/project.sh"
+cat > "$HOME/bucket-find" << 'SHIM'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/find-log"
+has_flags=false
+has_print=false
+maxdepth=""
+path=""
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == "-maxdepth" ]]; then
+        maxdepth="$arg"
+    fi
+    [[ "$arg" == "-flags" ]] && has_flags=true
+    [[ "$arg" == "-print" || "$arg" == "-print0" ]] && has_print=true
+    if [[ "$arg" != -* && "$arg" != "(" && "$arg" != ")" && "$arg" != "!" && "$prev" != "-name" && "$prev" != "-maxdepth" && "$prev" != "-flags" && -z "$path" ]]; then
+        path="$arg"
+    fi
+    prev="$arg"
+done
+if [[ "$has_flags" == true && "$path" == "/" && "$has_print" == false ]]; then
+    exit 0
+fi
+# A maxdepth-0 flag probe prints only the online-only fixture. Real find
+# would print every path, which would look dataless.
+if [[ "$has_flags" == true && "$maxdepth" == "0" ]]; then
+    if [[ "$path" == *OnlineOnly* ]]; then
+        printf '%s\n' "$path"
+    fi
+    exit 0
+fi
+out=()
+skip_next=false
+for arg in "$@"; do
+    if [[ "$skip_next" == true ]]; then
+        skip_next=false
+        continue
+    fi
+    if [[ "$arg" == "-flags" ]]; then
+        if [[ ${#out[@]} -gt 0 ]]; then
+            last=$((${#out[@]} - 1))
+            if [[ "${out[$last]}" == "-o" ]]; then
+                unset "out[$last]"
+            fi
+        fi
+        skip_next=true
+        continue
+    fi
+    out+=("$arg")
+done
+exec /usr/bin/find "${out[@]}"
+SHIM
+chmod +x "$HOME/bucket-find"
+dev="$HOME/Developer"
+rm -rf "$dev"
+mkdir -p "$dev/OnlineOnly/app" "$dev/t3-runs/date/run"
+touch "$dev/OnlineOnly/app/Cargo.toml" "$dev/t3-runs/date/run/Cargo.toml"
+_MOLE_FIND_KNOWS_DATALESS=
+FIND_BSD="$HOME/bucket-find"
+cd() {
+    case "$1" in
+        *OnlineOnly*) : > "$HOME/entered-online" ;;
+    esac
+    builtin cd "$@"
+}
+mole_purge_list_checkout_buckets "$dev"
+if [[ -f "$HOME/entered-online" ]]; then
+    echo "entered-online-only"
+fi
+if grep -F OnlineOnly "$HOME/find-log" | grep -q -- '-maxdepth 4'; then
+    echo "walked-online-only"
+fi
+if grep -F -- '-mindepth' "$HOME/find-log" | grep -q -- '-flags'; then
+    echo "listing-prunes-dataless"
+fi
+EOF
+
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *"$HOME/Developer/t3-runs"* ]] || return 1
+	[[ "$output" != *"$HOME/Developer/OnlineOnly"* ]] || return 1
+	[[ "$output" != *"entered-online-only"* ]] || return 1
+	[[ "$output" != *"walked-online-only"* ]] || return 1
+	[[ "$output" == *"listing-prunes-dataless"* ]] || return 1
+}
+
+@test "a checkout bucket reaches Cargo target and Xcode build output past the parent depth and never removes the worktree" {
+	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/clean/project.sh"
+base="$HOME/Developer"
+bucket="$base/t3-runs"
+repo="$bucket/date/run/repo"
+target="$repo/crates/pkg/target"
+derived="$bucket/date/run/group/App/ios/DerivedData"
+build_dir="$bucket/date/run/group/App/ios/build"
+rm -rf "$base"
+mkdir -p "$target/debug" "$derived" "$build_dir" "$bucket/target/debug"
+touch "$repo/Cargo.toml" "$target/debug/app" "$derived/module.o" "$build_dir/App" \
+	"$bucket/target/debug/app"
+printf 'gitdir: /nowhere\n' > "$repo/.git"
+parent_out=$(mktemp)
+bucket_out=$(mktemp)
+MO_USE_FIND=1 scan_purge_targets "$base" "$parent_out"
+MO_USE_FIND=1 scan_purge_targets "$bucket" "$bucket_out"
+grep -qx "$target" "$parent_out" && echo "parent-found-deep-target"
+grep -qx "$bucket/target" "$parent_out" && echo "parent-found-shallow-target"
+grep -qx "$target" "$bucket_out" && echo "bucket-found-target"
+grep -qx "$derived" "$bucket_out" && echo "bucket-found-derived"
+grep -qx "$build_dir" "$bucket_out" && echo "bucket-found-build"
+grep -qx "$repo" "$bucket_out" && echo "bucket-listed-worktree"
+grep -qx "$bucket" "$bucket_out" && echo "bucket-listed-itself"
+if is_safe_project_artifact "$bucket/target" "$bucket"; then
+	echo "direct-child-of-bucket-allowed"
+fi
+if is_safe_project_artifact "$bucket/target" "$base"; then
+	echo "direct-child-of-parent-allowed"
+fi
+[ -f "$repo/.git" ] && echo "worktree-kept"
+[ -d "$target" ] && echo "target-kept"
+rm -f "$parent_out" "$bucket_out"
+EOF
+
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" != *"parent-found-deep-target"* ]] || return 1
+	[[ "$output" == *"parent-found-shallow-target"* ]] || return 1
+	[[ "$output" == *"bucket-found-target"* ]] || return 1
+	[[ "$output" == *"bucket-found-derived"* ]] || return 1
+	[[ "$output" == *"bucket-found-build"* ]] || return 1
+	[[ "$output" != *"bucket-listed-worktree"* ]] || return 1
+	[[ "$output" != *"bucket-listed-itself"* ]] || return 1
+	[[ "$output" != *"direct-child-of-bucket-allowed"* ]] || return 1
+	[[ "$output" == *"direct-child-of-parent-allowed"* ]] || return 1
+	[[ "$output" == *"worktree-kept"* ]] || return 1
+	[[ "$output" == *"target-kept"* ]] || return 1
+}
+
 @test "save_discovered_paths writes config with tilde" {
 	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'EOF'
 set -euo pipefail

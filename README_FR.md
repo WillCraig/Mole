@@ -431,7 +431,7 @@ Lancez `mo purge --paths` pour sélectionner les répertoires à analyser, ou mo
 ~/Work/ClientB
 ```
 
-Si des chemins personnalisés sont définis, Mole scanne exclusivement ces dossiers. Sinon, il utilise des chemins par défaut comme `~/Projects`, `~/GitHub`, `~/dev` et les dossiers de worktrees d'agents pris en charge. Un résultat de recherche incomplet n'est jamais enregistré. L'analyse des artefacts descend jusqu'à 6 niveaux sous chaque racine configurée ; pour des projets plus profonds, ajoutez une racine plus proche. Purge supprime les artefacts régénérables à l'intérieur des worktrees, jamais les worktrees eux-mêmes.
+Si des chemins personnalisés sont définis, Mole scanne exclusivement ces dossiers. Sinon, il utilise des chemins par défaut comme `~/Projects`, `~/GitHub`, `~/dev`, `~/Developer` et les dossiers de worktrees d'agents pris en charge. Un résultat de recherche incomplet n'est jamais enregistré. L'analyse des artefacts descend jusqu'à 6 niveaux sous chaque racine configurée. Un enfant direct qui n'est pas lui-même un projet, mais qui contient des projets plus bas, est analysé comme sa propre racine pour cette exécution, afin qu'un dossier de checkouts garde un budget complet de six niveaux pour le `target` Cargo, le `build` Xcode et le `DerivedData` du projet. Pour des projets encore plus profonds, ajoutez une racine plus proche. Purge supprime les artefacts régénérables à l'intérieur des worktrees, jamais les worktrees eux-mêmes.
 
 </details>
 

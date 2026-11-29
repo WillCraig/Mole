@@ -439,7 +439,7 @@ Run `mo purge --paths` to configure scan directories, or edit `~/.config/mole/pu
 ~/Work/ClientB
 ```
 
-When custom paths are configured, Mole scans only those directories. Otherwise, it uses defaults like `~/Projects`, `~/GitHub`, `~/dev`, and supported agent worktree containers. Discovery does not save an incomplete result. Artifact scans reach six levels below each configured root; add a nearer root for deeper projects. Purge removes rebuildable artifacts inside worktrees, never the worktrees themselves.
+When custom paths are configured, Mole scans only those directories. Otherwise, it uses defaults like `~/Projects`, `~/GitHub`, `~/dev`, `~/Developer`, and supported agent worktree containers. Discovery does not save an incomplete result. Artifact scans reach six levels below each configured root. A direct child that is not itself a project, but holds projects further down, is scanned as its own root for that run, so a checkout bucket keeps a full six-level budget for Cargo `target`, Xcode `build`, and project `DerivedData`. Add a nearer root for projects deeper than that. Purge removes rebuildable artifacts inside worktrees, never the worktrees themselves.
 
 </details>
 

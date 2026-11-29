@@ -431,7 +431,7 @@ Estimated space freed: 6.00GB | Items: 2 | Free: 223.5GB
 ~/Work/ClientB
 ```
 
-配置了自定义路径就只扫描这些目录，没配置时用默认目录（如 `~/Projects`、`~/GitHub`、`~/dev` 以及受支持的 agent worktree 目录），扫描中途得到的不完整结果不会保存。产物扫描深度为配置根目录下 6 层，更深的项目可以加一个更近的根目录，Purge 只删除 worktree 里可重建的产物，不会删除 worktree 目录本身。
+配置了自定义路径就只扫描这些目录，没配置时用默认目录（如 `~/Projects`、`~/GitHub`、`~/dev`、`~/Developer` 以及受支持的 agent worktree 目录），扫描中途得到的不完整结果不会保存。产物扫描深度为配置根目录下 6 层。某个直接子目录本身不是项目、但更深处放着项目时，这次扫描会把它当作独立根目录，这样一组检出目录仍有完整的 6 层预算，用来找 Cargo 的 `target`、Xcode 的 `build` 和项目里的 `DerivedData`。比这更深的项目可以再加一个更近的根目录。Purge 只删除 worktree 里可重建的产物，不会删除 worktree 目录本身。
 
 </details>
 

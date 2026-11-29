@@ -48,6 +48,58 @@ EOT1
     [[ "$output" != *"/bin"* ]]
 }
 
+@test "project artifact hints follow a checkout bucket to a nested Cargo target" {
+    local root="$HOME/Developer"
+    mkdir -p "$root/t3-runs/date/run/target" "$root/t3-runs/date/target"
+    touch "$root/t3-runs/date/run/Cargo.toml" \
+        "$root/t3-runs/date/run/target/app" \
+        "$root/t3-runs/date/target/app"
+    printf '%s\n' "$root" > "$HOME/.config/mole/purge_paths"
+    # Hint probes call BSD find (`-H -f path --`). GNU find has no `-f`, so
+    # translate that form and leave macOS on the real binary.
+    if ! /usr/bin/find -H -f "$HOME" -- -maxdepth 0 -type d -print > /dev/null 2>&1; then
+        cat > "$HOME/bsd-find" << 'SHIM'
+#!/bin/bash
+args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -H) shift ;;
+        -f)
+            shift
+            args+=("$1")
+            shift
+            ;;
+        --) shift ;;
+        *)
+            args+=("$1")
+            shift
+            ;;
+    esac
+done
+exec /usr/bin/find "${args[@]}"
+SHIM
+        chmod +x "$HOME/bsd-find"
+    fi
+
+    run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/hints.sh"
+if [[ -x "$HOME/bsd-find" ]]; then
+    FIND_BSD="$HOME/bsd-find"
+fi
+run_with_timeout() { shift; "$@"; }
+probe_project_artifact_hints
+printf 'count=%s\n' "$PROJECT_ARTIFACT_HINT_COUNT"
+printf 'examples=%s\n' "${PROJECT_ARTIFACT_HINT_EXAMPLES[*]}"
+EOF
+
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"count=2"* ]] || return 1
+    [[ "$output" == *"t3-runs/date/run/target"* ]] || return 1
+    [[ "$output" == *"t3-runs/date/target"* ]] || return 1
+}
+
 @test "project artifact hints skip dataless directories at every depth (#2034)" {
     local root="$HOME/Documents"
     local offline_root="$HOME/OnlineOnly"

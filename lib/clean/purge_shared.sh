@@ -74,6 +74,12 @@ readonly MOLE_PURGE_DEFAULT_SEARCH_PATHS=(
     "$HOME/.t3/worktrees"
 )
 
+# Each checkout bucket becomes its own scan root and its own discovery budget.
+# Eight is enough for a few grouping folders (a runs directory, an archive, a
+# sandbox) and stops a tree of loose nested manifests from turning into a
+# long queue of walks. Not a user setting: the count is a ceiling.
+readonly MOLE_PURGE_CHECKOUT_BUCKET_LIMIT=8
+
 readonly MOLE_PURGE_MONOREPO_INDICATORS=(
     "lerna.json"
     "pnpm-workspace.yaml"
@@ -403,4 +409,201 @@ mole_purge_read_paths_config() {
         fi
         printf '%s\n' "$line"
     done < "$config_file"
+}
+
+# 0 when $1 is on this disk. 1 when it is online-only, the probe failed, or
+# it timed out: the caller skips it. A signal is returned unchanged. Only call
+# this after mole_find_knows_dataless has already said yes; GNU find treats
+# -flags as an error and would look like "skip every root".
+_mole_purge_path_is_local() {
+    local path="$1" timeout="$2" find_bin="$3"
+    local flag_rc=0 flag_out=""
+    flag_out=$(run_with_timeout "$timeout" "$find_bin" -H "$path" -maxdepth 0 -flags +dataless -print 2> /dev/null) || flag_rc=$?
+    if mole_rc_signal "$flag_rc"; then
+        return "$flag_rc"
+    fi
+    if [[ $flag_rc -ne 0 || -n "$flag_out" ]]; then
+        return 1
+    fi
+    return 0
+}
+
+# Direct children of the given roots that hold nested projects but are not
+# projects themselves. A folder such as ~/Developer/t3-runs then gets the
+# six-level artifact budget of its own, which a scan that starts at
+# ~/Developer spends partly on the bucket name. One level only: callers append
+# the result once and do not pass it back in, and nothing is written to
+# purge_paths (saving the bucket would make the next load expand its
+# children). Symlinks, hidden names, purge-target names, and cloud-synced
+# roots stay out. A project indicator two to four levels down counts; artifact
+# directories are pruned first so a stray node_modules or target/ is not a
+# bucket. At most MOLE_PURGE_CHECKOUT_BUCKET_LIMIT paths. A signal aborts with
+# nothing printed; a slow child is skipped when its probe times out.
+# Children are listed by one timed find. Online-only directories are pruned
+# there, and again before the depth-4 probe, so this never cds into them.
+mole_purge_list_checkout_buckets() {
+    [[ $# -gt 0 ]] || return 0
+    declare -f run_with_timeout > /dev/null 2>&1 || return 0
+    declare -f mole_find_knows_dataless > /dev/null 2>&1 || return 0
+    declare -f mole_rc_signal > /dev/null 2>&1 || return 0
+    declare -f mktemp_file > /dev/null 2>&1 || return 0
+
+    local dataless_rc=0 with_dataless=no
+    mole_find_knows_dataless || dataless_rc=$?
+    if mole_rc_signal "$dataless_rc" || mole_rc_timeout "$dataless_rc"; then
+        return "$dataless_rc"
+    fi
+    [[ $dataless_rc -ne 0 ]] || with_dataless=yes
+
+    local root child base target skip root_dev child_dev
+    local -a pending=()
+    local find_bin="${FIND_BSD:-/usr/bin/find}"
+    local stat_bin="${STAT_BSD:-/usr/bin/stat}"
+    local probe_timeout="${MOLE_TIMEOUT_QUICK_DETECT_SEC:-2}"
+    [[ "$probe_timeout" =~ ^[0-9]+(\.[0-9]+)?$ ]] || probe_timeout=2
+    local deadline=$((SECONDS + 8))
+    local list_rc=0
+
+    for root in "$@"; do
+        root="${root%/}"
+        [[ -n "$root" && "$root" != "/" && -d "$root" ]] || continue
+        mole_purge_is_cloud_synced_path "$root" && continue
+        base="${root##*/}"
+        skip=false
+        for target in "${MOLE_PURGE_TARGETS[@]}"; do
+            if [[ "$base" == "$target" ]]; then
+                skip=true
+                break
+            fi
+        done
+        [[ "$skip" == false ]] || continue
+        if [[ $SECONDS -ge $deadline ]]; then
+            break
+        fi
+        if [[ "$with_dataless" == yes ]]; then
+            list_rc=0
+            _mole_purge_path_is_local "$root" "$probe_timeout" "$find_bin" || list_rc=$?
+            if mole_rc_signal "$list_rc"; then
+                return "$list_rc"
+            fi
+            [[ $list_rc -eq 0 ]] || continue
+        fi
+
+        root_dev=$("$stat_bin" -L -f '%d' "$root" 2> /dev/null || true)
+        [[ "$root_dev" =~ ^[0-9]+$ ]] || root_dev=""
+
+        local -a list_prune=(-name '.*')
+        local name
+        for name in "${MOLE_PURGE_TARGETS[@]}" Library .Trash Applications; do
+            list_prune+=(-o -name "$name")
+        done
+        if [[ "$with_dataless" == yes ]]; then
+            list_prune+=(-o -flags +dataless)
+        fi
+        local list_file
+        list_file=$(mktemp_file "mole-purge-bucket-list") || continue
+        list_rc=0
+        run_with_timeout "$probe_timeout" "$find_bin" -H "$root" -mount -mindepth 1 -maxdepth 1 \
+            \( "${list_prune[@]}" \) -prune -o -type d -print0 > "$list_file" 2> /dev/null || list_rc=$?
+        if mole_rc_signal "$list_rc"; then
+            rm -f "$list_file" # SAFE: exact scratch file from mktemp_file above
+            return "$list_rc"
+        fi
+        if [[ $list_rc -ne 0 ]]; then
+            rm -f "$list_file" # SAFE: exact scratch file from mktemp_file above
+            list_rc=0
+            continue
+        fi
+        while IFS= read -r -d '' child || [[ -n "$child" ]]; do
+            [[ -n "$child" ]] || continue
+            base="${child##*/}"
+            [[ "$child" == "$root/$base" ]] || continue
+            # Remember which device this child was listed from. The probe
+            # loop compares it again after the online-only check, so a
+            # dataless name is not stat'd here when the listing pruned it.
+            if [[ -n "$root_dev" ]]; then
+                pending+=("$root_dev"$'\t'"$child")
+            else
+                pending+=($'\t'"$child")
+            fi
+        done < <(LC_ALL=C sort -z "$list_file" 2> /dev/null)
+        rm -f "$list_file" # SAFE: exact scratch file from mktemp_file above
+    done
+
+    [[ ${#pending[@]} -gt 0 ]] || return 0
+
+    local sorted
+    sorted=$(printf '%s\n' "${pending[@]}" | LC_ALL=C sort -u) || return 1
+
+    local -a prune_expr=() match_expr=()
+    local name first=true
+    for name in "${MOLE_PURGE_TARGETS[@]}" Library .Trash Applications; do
+        if [[ "$first" == true ]]; then
+            first=false
+        else
+            prune_expr+=(-o)
+        fi
+        prune_expr+=(-name "$name")
+    done
+    if [[ "$with_dataless" == yes ]]; then
+        prune_expr+=(-o -flags +dataless)
+    fi
+    first=true
+    for name in "${MOLE_PURGE_PROJECT_INDICATORS[@]}" '*.xcodeproj' '*.xcworkspace'; do
+        if [[ "$first" == true ]]; then
+            first=false
+        else
+            match_expr+=(-o)
+        fi
+        match_expr+=(-name "$name")
+    done
+
+    local -a find_tail=(
+        -mount -maxdepth 4
+        \( "${prune_expr[@]}" \) -prune -o
+        \( "${match_expr[@]}" \) -print -quit
+    )
+    local -a found=()
+    local child_line evidence probe_rc saved_dev
+    list_rc=0
+    while IFS= read -r child_line || [[ -n "$child_line" ]]; do
+        [[ -n "$child_line" ]] || continue
+        saved_dev="${child_line%%$'\t'*}"
+        child_line="${child_line#*$'\t'}"
+        [[ -n "$child_line" ]] || continue
+        [[ ${#found[@]} -lt $MOLE_PURGE_CHECKOUT_BUCKET_LIMIT ]] || break
+        if [[ $SECONDS -ge $deadline ]]; then
+            if declare -f debug_log > /dev/null 2>&1; then
+                debug_log "Checkout bucket probe stopped at its time budget"
+            fi
+            break
+        fi
+        if [[ "$with_dataless" == yes ]]; then
+            probe_rc=0
+            _mole_purge_path_is_local "$child_line" "$probe_timeout" "$find_bin" || probe_rc=$?
+            if mole_rc_signal "$probe_rc"; then
+                list_rc=$probe_rc
+                break
+            fi
+            [[ $probe_rc -eq 0 ]] || continue
+        fi
+        [[ -d "$child_line" && ! -L "$child_line" ]] || continue
+        if [[ -n "$saved_dev" ]]; then
+            child_dev=$("$stat_bin" -L -f '%d' "$child_line" 2> /dev/null || true)
+            [[ "$child_dev" == "$saved_dev" ]] || continue
+        fi
+        mole_purge_is_project_root "$child_line" && continue
+        probe_rc=0
+        evidence=$(run_with_timeout "$probe_timeout" "$find_bin" -H "$child_line" "${find_tail[@]}" 2> /dev/null) || probe_rc=$?
+        if [[ $probe_rc -ge 128 ]]; then
+            list_rc=$probe_rc
+            break
+        fi
+        [[ $probe_rc -eq 0 && -n "$evidence" ]] || continue
+        found+=("$child_line")
+    done <<< "$sorted"
+
+    [[ $list_rc -eq 0 ]] || return "$list_rc"
+    [[ ${#found[@]} -gt 0 ]] || return 0
+    printf '%s\n' "${found[@]}" | LC_ALL=C sort
 }

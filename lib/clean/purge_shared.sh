@@ -428,6 +428,25 @@ _mole_purge_path_is_local() {
     return 0
 }
 
+# True when $1 is an absolute on-disk directory, not a symlink, and a direct
+# child of one of the remaining arguments. A newline in the name is rejected:
+# callers read this list one path per line, and a split line can name a
+# relative directory in the working directory.
+mole_purge_checkout_bucket_is_child() {
+    local bucket="$1"
+    [[ -n "$bucket" && "$bucket" == /* && "$bucket" != *$'\n'* ]] || return 1
+    [[ -d "$bucket" && ! -L "$bucket" ]] || return 1
+    local base="${bucket##*/}"
+    [[ -n "$base" && "$base" != "." && "$base" != ".." ]] || return 1
+    shift
+    local root
+    for root in "$@"; do
+        root="${root%/}"
+        [[ -n "$root" && "$bucket" == "$root/$base" ]] && return 0
+    done
+    return 1
+}
+
 # Direct children of the given roots that hold nested projects but are not
 # projects themselves. A folder such as ~/Developer/t3-runs then gets the
 # six-level artifact budget of its own, which a scan that starts at
@@ -438,7 +457,9 @@ _mole_purge_path_is_local() {
 # roots stay out. A project indicator two to four levels down counts; artifact
 # directories are pruned first so a stray node_modules or target/ is not a
 # bucket. At most MOLE_PURGE_CHECKOUT_BUCKET_LIMIT paths. A signal aborts with
-# nothing printed; a slow child is skipped when its probe times out.
+# nothing printed; a slow child or a probe that exits non-zero is skipped,
+# even when that probe printed a match. A child name containing a newline is
+# skipped for the same reason mole_purge_checkout_bucket_is_child rejects it.
 # Children are listed by one timed find. Online-only directories are pruned
 # there, and again before the depth-4 probe, so this never cds into them.
 mole_purge_list_checkout_buckets() {
@@ -515,7 +536,7 @@ mole_purge_list_checkout_buckets() {
             continue
         fi
         while IFS= read -r -d '' child || [[ -n "$child" ]]; do
-            [[ -n "$child" ]] || continue
+            [[ -n "$child" && "$child" != *$'\n'* ]] || continue
             base="${child##*/}"
             [[ "$child" == "$root/$base" ]] || continue
             # Remember which device this child was listed from. The probe
@@ -570,7 +591,9 @@ mole_purge_list_checkout_buckets() {
         [[ -n "$child_line" ]] || continue
         saved_dev="${child_line%%$'\t'*}"
         child_line="${child_line#*$'\t'}"
-        [[ -n "$child_line" ]] || continue
+        # A relative fragment would be resolved in the caller's working
+        # directory. Real children of an absolute root stay absolute.
+        [[ "$child_line" == /* ]] || continue
         [[ ${#found[@]} -lt $MOLE_PURGE_CHECKOUT_BUCKET_LIMIT ]] || break
         if [[ $SECONDS -ge $deadline ]]; then
             if declare -f debug_log > /dev/null 2>&1; then

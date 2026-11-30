@@ -208,6 +208,7 @@ save_discovered_paths() {
 _purge_append_checkout_buckets() {
     [[ ${#PURGE_SEARCH_PATHS[@]} -gt 0 ]] || return 0
     local bucket_file bucket_rc=0 bucket already existing
+    local -a bucket_parents=("${PURGE_SEARCH_PATHS[@]}")
     bucket_file=$(mktemp_file "mole-purge-buckets") || return 1
     mole_purge_list_checkout_buckets "${PURGE_SEARCH_PATHS[@]}" > "$bucket_file" || bucket_rc=$?
     if [[ $bucket_rc -ge 128 ]]; then
@@ -215,7 +216,7 @@ _purge_append_checkout_buckets() {
         return "$bucket_rc"
     fi
     while IFS= read -r bucket || [[ -n "$bucket" ]]; do
-        [[ -n "$bucket" ]] || continue
+        mole_purge_checkout_bucket_is_child "$bucket" "${bucket_parents[@]}" || continue
         already=false
         for existing in "${PURGE_SEARCH_PATHS[@]}"; do
             if [[ "$bucket" == "$existing" ]]; then

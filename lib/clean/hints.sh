@@ -274,8 +274,10 @@ probe_project_artifact_hints() {
                 rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
                 return "$bucket_rc"
             fi
+            local -a bucket_parents=("${scan_roots[@]}")
             while IFS= read -r bucket || [[ -n "$bucket" ]]; do
-                [[ -n "$bucket" ]] && scan_roots+=("$bucket")
+                mole_purge_checkout_bucket_is_child "$bucket" "${bucket_parents[@]}" || continue
+                scan_roots+=("$bucket")
             done < "$bucket_file"
             rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
         else

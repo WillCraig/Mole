@@ -203,6 +203,34 @@ save_discovered_paths() {
 " "${paths[@]}"
 }
 
+# Checkout buckets are scan roots for this run only. Persisting them would make
+# the next load expand their children, one level further on every save.
+_purge_append_checkout_buckets() {
+    [[ ${#PURGE_SEARCH_PATHS[@]} -gt 0 ]] || return 0
+    local bucket_file bucket_rc=0 bucket already existing
+    local -a bucket_parents=("${PURGE_SEARCH_PATHS[@]}")
+    bucket_file=$(mktemp_file "mole-purge-buckets") || return 1
+    mole_purge_list_checkout_buckets "${PURGE_SEARCH_PATHS[@]}" > "$bucket_file" || bucket_rc=$?
+    if [[ $bucket_rc -ge 128 ]]; then
+        rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
+        return "$bucket_rc"
+    fi
+    while IFS= read -r bucket || [[ -n "$bucket" ]]; do
+        mole_purge_checkout_bucket_is_child "$bucket" "${bucket_parents[@]}" || continue
+        already=false
+        for existing in "${PURGE_SEARCH_PATHS[@]}"; do
+            if [[ "$bucket" == "$existing" ]]; then
+                already=true
+                break
+            fi
+        done
+        [[ "$already" == true ]] && continue
+        PURGE_SEARCH_PATHS+=("$bucket")
+    done < "$bucket_file"
+    rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
+    return 0
+}
+
 # Load purge paths from config or auto-discover
 load_purge_config() {
     PURGE_SEARCH_PATHS=()
@@ -245,6 +273,7 @@ load_purge_config() {
         # its template and `mo purge --paths` say; discovery would replace it.
         if [[ $config_state -eq 0 ]]; then
             PURGE_SEARCH_PATHS=("${DEFAULT_PURGE_SEARCH_PATHS[@]}")
+            _purge_append_checkout_buckets || return $?
             return 0
         fi
 
@@ -278,6 +307,8 @@ load_purge_config() {
             PURGE_SEARCH_PATHS=("${DEFAULT_PURGE_SEARCH_PATHS[@]}")
         fi
     fi
+
+    _purge_append_checkout_buckets || return $?
 }
 
 # Initialize paths on script load.

@@ -157,6 +157,14 @@ hint_launch_agent_bundle_exists() {
 record_project_artifact_hint() {
     local path="$1"
 
+    # A checkout bucket is scanned as its own root and is also inside its
+    # parent, so the same artifact can be seen twice. Count it once.
+    local seen
+    for seen in "${PROJECT_ARTIFACT_HINT_SEEN[@]+"${PROJECT_ARTIFACT_HINT_SEEN[@]}"}"; do
+        [[ "$seen" == "$path" ]] && return 0
+    done
+    PROJECT_ARTIFACT_HINT_SEEN+=("$path")
+
     PROJECT_ARTIFACT_HINT_COUNT=$((PROJECT_ARTIFACT_HINT_COUNT + 1))
 
     if [[ ${#PROJECT_ARTIFACT_HINT_EXAMPLES[@]} -lt 2 ]]; then
@@ -218,6 +226,7 @@ hint_record_project_dir_artifacts() {
 probe_project_artifact_hints() {
     PROJECT_ARTIFACT_HINT_DETECTED=false
     PROJECT_ARTIFACT_HINT_COUNT=0
+    PROJECT_ARTIFACT_HINT_SEEN=()
     PROJECT_ARTIFACT_HINT_TRUNCATED=false
     PROJECT_ARTIFACT_HINT_EXAMPLES=()
     PROJECT_ARTIFACT_HINT_ESTIMATED_KB=0
@@ -252,6 +261,28 @@ probe_project_artifact_hints() {
     if [[ ${#scan_roots[@]} -eq 0 ]]; then
         scan_roots=("${MOLE_PURGE_DEFAULT_SEARCH_PATHS[@]}")
         configured_roots=false
+    fi
+
+    # Same one-level checkout buckets as mo purge, so a runs folder under
+    # ~/Developer is hinted at the depth purge will actually scan.
+    if [[ ${#scan_roots[@]} -gt 0 ]]; then
+        local bucket_file bucket_rc=0 bucket
+        bucket_file=$(mktemp_file "project_artifact_buckets") || bucket_file=""
+        if [[ -n "$bucket_file" ]]; then
+            mole_purge_list_checkout_buckets "${scan_roots[@]}" > "$bucket_file" || bucket_rc=$?
+            if [[ $bucket_rc -ge 128 ]]; then
+                rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
+                return "$bucket_rc"
+            fi
+            local -a bucket_parents=("${scan_roots[@]}")
+            while IFS= read -r bucket || [[ -n "$bucket" ]]; do
+                mole_purge_checkout_bucket_is_child "$bucket" "${bucket_parents[@]}" || continue
+                scan_roots+=("$bucket")
+            done < "$bucket_file"
+            rm -f "$bucket_file" # SAFE: exact scratch file from mktemp_file above
+        else
+            PROJECT_ARTIFACT_HINT_TRUNCATED=true
+        fi
     fi
 
     # As in purge, keep scanning on macOS versions whose find lacks dataless.

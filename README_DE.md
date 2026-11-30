@@ -431,7 +431,7 @@ Führe `mo purge --paths` aus oder bearbeite `~/.config/mole/purge_paths` direkt
 ~/Work/ClientB
 ```
 
-Sind eigene Pfade hinterlegt, scannt Mole ausschließlich diese Verzeichnisse. Andernfalls nutzt Mole Standardpfade wie `~/Projects`, `~/GitHub`, `~/dev` und unterstützte Agent-Worktree-Ordner. Unvollständige Suchergebnisse werden nicht gespeichert. Artefakt-Scans reichen sechs Ebenen unter jeden konfigurierten Stamm; für tiefer liegende Projekte füge einen näheren Stamm hinzu. Purge entfernt neu erstellbare Artefakte innerhalb von Worktrees, nie die Worktrees selbst.
+Sind eigene Pfade hinterlegt, scannt Mole ausschließlich diese Verzeichnisse. Andernfalls nutzt Mole Standardpfade wie `~/Projects`, `~/GitHub`, `~/dev`, `~/Developer` und unterstützte Agent-Worktree-Ordner. Unvollständige Suchergebnisse werden nicht gespeichert. Artefakt-Scans reichen sechs Ebenen unter jeden konfigurierten Stamm. Ein direktes Kind, das selbst kein Projekt ist, aber weiter unten Projekte enthält, wird für diesen Lauf als eigener Stamm gescannt, damit so ein Checkout-Ordner das volle Sechs-Ebenen-Budget für Cargo-`target`, Xcode-`build` und projektlokales `DerivedData` behält. Für noch tiefer liegende Projekte füge einen näheren Stamm hinzu. Purge entfernt neu erstellbare Artefakte innerhalb von Worktrees, nie die Worktrees selbst.
 
 </details>
 

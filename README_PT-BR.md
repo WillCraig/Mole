@@ -439,7 +439,7 @@ Execute `mo purge --paths` para configurar as pastas de busca, ou edite `~/.conf
 ~/Work/ClientB
 ```
 
-Quando há caminhos personalizados configurados, o Mole busca apenas nessas pastas. Caso contrário, usa padrões como `~/Projects`, `~/GitHub`, `~/dev` e os contêineres de worktrees de agentes compatíveis. A descoberta não salva um resultado incompleto. A busca por artefatos vai até seis níveis abaixo de cada raiz configurada; adicione uma raiz mais próxima para projetos mais profundos. O Purge remove artefatos reconstruíveis dentro de worktrees, nunca os próprios worktrees.
+Quando há caminhos personalizados configurados, o Mole busca apenas nessas pastas. Caso contrário, usa padrões como `~/Projects`, `~/GitHub`, `~/dev`, `~/Developer` e os contêineres de worktrees de agentes compatíveis. A descoberta não salva um resultado incompleto. A busca por artefatos vai até seis níveis abaixo de cada raiz configurada. Um filho direto que não é um projeto, mas contém projetos mais abaixo, é varrido como raiz própria nessa execução, para que uma pasta de checkouts mantenha o orçamento completo de seis níveis para o `target` do Cargo, o `build` do Xcode e o `DerivedData` do projeto. Adicione uma raiz mais próxima para projetos ainda mais profundos. O Purge remove artefatos reconstruíveis dentro de worktrees, nunca os próprios worktrees.
 
 </details>
 

@@ -440,7 +440,7 @@ Uruchom `mo purge --paths`, aby skonfigurować katalogi skanowania, lub edytuj b
 ~/Work/ClientB
 ```
 
-Gdy skonfigurowano własne ścieżki, Mole skanuje tylko te katalogi. W przeciwnym razie używa domyślnych, takich jak `~/Projects`, `~/GitHub`, `~/dev` i obsługiwane kontenery worktree agentów. Wyszukiwanie nie zapisuje niepełnego wyniku. Skanowanie artefaktów sięga sześć poziomów poniżej każdego skonfigurowanego katalogu głównego; dla głębiej położonych projektów dodaj bliższy katalog główny. Purge usuwa odtwarzalne artefakty wewnątrz worktree, nigdy same worktree.
+Gdy skonfigurowano własne ścieżki, Mole skanuje tylko te katalogi. W przeciwnym razie używa domyślnych, takich jak `~/Projects`, `~/GitHub`, `~/dev`, `~/Developer` i obsługiwane kontenery worktree agentów. Wyszukiwanie nie zapisuje niepełnego wyniku. Skanowanie artefaktów sięga sześć poziomów poniżej każdego skonfigurowanego katalogu głównego. Bezpośrednie dziecko, które samo nie jest projektem, ale głębiej trzyma projekty, jest w tym uruchomieniu skanowane jako własny katalog główny, więc taki katalog checkoutów zachowuje pełny budżet sześciu poziomów dla Cargo `target`, Xcode `build` i projektowego `DerivedData`. Dla jeszcze głębszych projektów dodaj bliższy katalog główny. Purge usuwa odtwarzalne artefakty wewnątrz worktree, nigdy same worktree.
 
 </details>
 
